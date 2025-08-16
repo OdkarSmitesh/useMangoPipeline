@@ -3,12 +3,9 @@ import groovy.json.JsonSlurper
 
 node {
     stage('Read and Execute tests') {
-        // Obtain credentials for accessing the useMango server, which should be stored in Jenkins with the ID of 'usemango'
         withCredentials([
-                string(credentialsId: 'useMangoApiKey', variable: 'useMangoApiKey')
+            string(credentialsId: 'useMangoApiKey', variable: 'useMangoApiKey')
         ]) {
-            // Obtain values for the server url, project name and folder name from a Jenkins config file, which have the ID
-            // that matches the name of the current pipeline job.
             String TEST_SERVICE_URL = "https://tests.api.usemango.co.uk/v1"
             String SCRIPTS_SERVICE_URL = "https://scripts.api.usemango.co.uk/v1"
             String APP_WEBSITE_URL = "https://app.usemango.co.uk"
@@ -18,31 +15,32 @@ node {
             def testJobs = [:]
             def testResults = [:]
             Integer count = 0
+
             tests.eachWithIndex { test, index ->
                 echo "Scheduling ${test.Name}"
                 testJobs[test.Id] = {
                     node('usemango') {
                         wrap([$class: "MaskPasswordsBuildWrapper", varPasswordPairs: [[password: '%useMangoApiKey%']]]) {
-                            dir ("${env.WORKSPACE}\\${tests[index].Id}") {
+                            dir("${env.WORKSPACE}\\${tests[index].Id}") {
                                 deleteDir()
                             }
                             dir("${env.WORKSPACE}\\${tests[index].Id}") {
                                 List<Map> scenarioList = tests[index].Scenarios
-                                String datasetType = "";
+                                String datasetType = ""
                                 Map paramMap = [:]
-                                boolean isMultiDataset = false;
+                                boolean isMultiDataset = false
                                 if (scenarioList != null) {
                                     if (scenarioList.size() == 1) {
-                                        datasetType = "Default Dataset";
+                                        datasetType = "Default Dataset"
                                     } else {
                                         isMultiDataset = true
                                         datasetType = "Multi Dataset 'Dataset Count=${scenarioList.size()}'"
                                     }
-                                    paramMap["scenario"] = scenarioList.collect { it.Id}
+                                    paramMap["scenario"] = scenarioList.collect { it.Id }
                                 }
                                 paramMap["environment"] = envId
                                 String url = addQueryParameterToUrl(SCRIPTS_SERVICE_URL + "/tests/" + tests[index].Id.toString(), paramMap).toString()
-                                bat "curl -s --create-dirs -L -D \"response.txt\" -X GET \"${url}\" -H \"Authorization: APIKEY " + '%useMangoApiKey%' +"\" --output \"${tests[index].Id}.pyz\""
+                                bat "curl -s --create-dirs -L -D \"response.txt\" -X GET \"${url}\" -H \"Authorization: APIKEY " + '%useMangoApiKey%' + "\" --output \"${tests[index].Id}.pyz\""
                                 String httpCode = powershell(returnStdout: true, script: "Write-Output (Get-Content \"response.txt\" | select -First 1 | Select-String -Pattern '.*HTTP/1.1 ([^\\\"]*) *').Matches.Groups[1].Value")
                                 echo "Test executable response code - ${httpCode}"
                                 if (httpCode.contains("200")) {
@@ -53,13 +51,13 @@ node {
                                         if (run_id != null) {
                                             testResults[count] = "TestName: '${tests[index].Name}' ${datasetType} (Passed) - ${APP_WEBSITE_URL}/p/${params['Project ID']}/executions/${run_id}"
                                         } else {
-                                            testResults[count] = "TestName: '${tests[index].Name}' ${datasetType} (Failed) - ${isMultiDataset ? 'multidataset_run.log' : 'run.log' } not generated"
+                                            testResults[count] = "TestName: '${tests[index].Name}' ${datasetType} (Failed) - ${isMultiDataset ? 'multidataset_run.log' : 'run.log'} not generated"
                                         }
-                                    } catch(Exception ex) {
+                                    } catch (Exception ex) {
                                         String run_id = getRunId()
-                                        testResults[count] = "TestName: '${tests[index].Name}' ${datasetType} (Failed) - Exception occured: ${ex.getMessage()} - ${APP_WEBSITE_URL}/p/${params['Project ID']}/executions/${run_id}"
-                                    } finally{
-                                        if (fileExists("result.xml")){
+                                        testResults[count] = "TestName: '${tests[index].Name}' ${datasetType} (Failed) - Exception occurred: ${ex.getMessage()} - ${APP_WEBSITE_URL}/p/${params['Project ID']}/executions/${run_id}"
+                                    } finally {
+                                        if (fileExists("result.xml")) {
                                             junit "result.xml"
                                         } else {
                                             echo "Test failed to generate JUNIT file"
@@ -74,21 +72,23 @@ node {
                     }
                 }
             }
+
             parallel testJobs
+
             boolean allPassed = true
             int passed = 0
             int failed = 0
-            echo "useMango Execution on '${envName}' environment, results: "
+            echo "useMango Execution on '${envName}' environment, results:"
             testResults.eachWithIndex { result, index ->
                 echo "${index + 1}. ${result.value}"
-                if (result.value.contains("Failed")){
+                if (result.value.contains("Failed")) {
                     allPassed = false
                     failed += 1
-                }
-                else {
+                } else {
                     passed += 1
                 }
             }
+
             String testsExecutedMsg = "Total Tests: ${testResults.size()}"
             if (isRunWithDatasetOptionSelected()) {
                 testsExecutedMsg += " NOTE: This represents the number of tests run. The consolidated report for each test contains information about the datasets executed."
@@ -96,12 +96,19 @@ node {
             echo testsExecutedMsg
             echo "Passed: ${passed}"
             echo "Failed: ${failed}"
-            if (!allPassed){
+
+            // ✅ Write results to log.txt
+            writeFile file: 'log.txt', text: "useMango Execution on '${envName}' environment, results:\n" +
+                testResults.collect { result -> "${result.value}" }.join("\n") +
+                "\n\n${testsExecutedMsg}\nPassed: ${passed}\nFailed: ${failed}\n"
+
+            if (!allPassed) {
                 error("Not all the tests passed.")
             }
         }
     }
 }
+
 
 def getRunId() {
     if (fileExists("multidataset_run.log")) {
